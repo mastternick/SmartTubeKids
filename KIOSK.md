@@ -1053,6 +1053,22 @@ parent session). A refused next clip re-arms the gate as before — expected. Sw
    NOT release on one BACK (PIN/mash only).
 6. Mile Marker OFF + Stop immediately OFF: the calm exit stays unchanged.
 
+## KIDS v1.16.1: the car / night scene also appears when the player is left with BACK
+
+**The bug (TV logcat, build 32.87-kids-109).** Time spent mid-clip, "Stop immediately" OFF, Mile Marker
+ON: BACK left the player and the child landed on the browse screen with no car; the car only came on
+the next refused clip. The v1.16 arm lived only in the natural-end path (`onVideoSessionEnd`).
+
+**The fix.** `KidsModeController.onEngineReleased()` now runs `armGateIfPlayerLeft()` after
+`stopCounting()` (pause anchor first). It arms the same gate `forceStopSession()` arms (shared
+`armTimeUpGate`: night scene in the bedtime window, else car) when ALL hold: not already locked, Kids
+Mode on, quota exhausted, `isBedtimeLockDue() || isMileMarkerLockDue()` (both already false inside a
+PIN-unlocked window), and the player is no longer the top view. BACK pops the player from the view
+stack (`ViewManager.startParentView`) before the engine is released; engine restart, format reload,
+another clip and standby `onStop` keep `PlaybackView` on top, so an exhausted clip keeps playing.
+Nothing is finished again (`forceFinish` is not called) and a locked gate short-circuits, so the
+natural end and the hard stop arm exactly once. Mile Marker OFF and not bedtime: unchanged.
+
 
 ## Upstream sync (official SmartTube → kids)
 

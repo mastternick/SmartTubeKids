@@ -10,11 +10,13 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
+import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.misc.KidsBedtime;
 import com.liskovsoft.smartyoutubetv2.common.misc.KidsQuotaWindow;
 import com.liskovsoft.smartyoutubetv2.common.misc.KidsScreenHelper;
 import com.liskovsoft.smartyoutubetv2.common.misc.KidsTimeUpLock;
 import com.liskovsoft.smartyoutubetv2.common.misc.KidsWarningBanner;
+import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
 import com.liskovsoft.smartyoutubetv2.common.misc.TickleManager;
 import com.liskovsoft.smartyoutubetv2.common.prefs.KidsModeData;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
@@ -203,6 +205,33 @@ public class KidsModeController extends BasePlayerController implements TickleMa
     public void onEngineReleased() {
         stopCounting();
         cancelForceStop();
+        armGateIfPlayerLeft();
+    }
+
+    /**
+     * KIDS v1.16.1: the child left the player (BACK) with the quota spent, "Stop immediately" OFF
+     * and the car / night gate due — the exhausted clip was allowed to run, but the screen it lands
+     * on must show the gate now, not only on the next refused clip. Runs after
+     * {@code stopCounting()} so the pause anchor the car is drawn from is already written.
+     *
+     * "Player left" = the player is no longer the top view: BACK/finish pops it from the view
+     * stack ({@code ViewManager.startParentView}) BEFORE the engine is released. Mid-session
+     * releases (engine restart, format reload, another clip, standby onStop) keep PlaybackView on
+     * top, so the clip keeps playing. Already locked (force stop / natural end armed first) =
+     * no-op, so nothing is armed or finished twice.
+     */
+    private void armGateIfPlayerLeft() {
+        if (KidsTimeUpLock.isLocked() || mKidsData == null || !mKidsData.isEnabled()) {
+            return;
+        }
+
+        if (getViewManager().getTopView() == PlaybackView.class) {
+            return; // still in the player: restart / reload / standby, not a leave
+        }
+
+        if (isTimeExpired() && (isBedtimeLockDue() || isMileMarkerLockDue())) {
+            armTimeUpGate(MotherActivity.getResumedActivity());
+        }
     }
 
     /**
@@ -456,12 +485,17 @@ public class KidsModeController extends BasePlayerController implements TickleMa
         // view is attached; applyOnResume schedules the one-shot on the next resume).
         // KIDS v1.10: inside the bedtime window the night scene takes the time-up slot; the gate
         // itself (mash, PIN, reset) is identical either way.
+        armTimeUpGate(activity);
+        presenter.forceFinish();
+    }
+
+    /** The scene choice shared by the hard stop and the leave-player hook: night inside the bedtime window, else car/black. */
+    private void armTimeUpGate(Activity activity) {
         if (isBedtimeLockDue()) {
             KidsTimeUpLock.armNight(activity);
         } else {
             KidsTimeUpLock.arm(activity, mKidsData.isUseMileMarker());
         }
-        presenter.forceFinish();
     }
 
     /**
