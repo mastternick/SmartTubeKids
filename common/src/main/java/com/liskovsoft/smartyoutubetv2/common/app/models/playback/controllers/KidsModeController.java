@@ -110,10 +110,10 @@ public class KidsModeController extends BasePlayerController implements TickleMa
 
         // KIDS: daily limit already reached — don't start new videos
         if (isTimeExpired()) {
-            // KIDS v1.11: with "stop immediately" OFF the running clip is still allowed to
-            // finish, but a REFUSED new clip inside the night window must end on the
-            // cat-then-black gate exactly like the hard stop.
-            if (isForceStopActive() || isBedtimeLockDue()) {
+            // KIDS v1.11/v1.16: with "stop immediately" OFF the running clip is still allowed to
+            // finish, but a REFUSED new clip inside the night window — or with the Mile Marker
+            // car on — must end on the gate exactly like the hard stop.
+            if (isForceStopActive() || isBedtimeLockDue() || isMileMarkerLockDue()) {
                 // KIDS: hard stop / night window — never even start the clip, lock the screen instead
                 forceStopSession();
                 return;
@@ -264,7 +264,9 @@ public class KidsModeController extends BasePlayerController implements TickleMa
         // the watchdog does, instead of the calm fade back to the playlist.
         // KIDS v1.11: inside the night window the exhausted clip ends on the night gate even
         // with the switch OFF — the cat, then the switched-off black screen, locked.
-        if (isTimeExpired() && (isForceStopActive() || isBedtimeLockDue())) {
+        // KIDS v1.16: the same for the Mile Marker car (this was the reported bug: with the
+        // switch OFF the car never appeared, only the calm exit).
+        if (isTimeExpired() && (isForceStopActive() || isBedtimeLockDue() || isMileMarkerLockDue())) {
             forceStopSession();
             return;
         }
@@ -339,6 +341,15 @@ public class KidsModeController extends BasePlayerController implements TickleMa
     }
 
     /**
+     * KIDS v1.16: the car lock is due — Mile Marker on, Kids gate base (Kids Mode + PIN) and no
+     * parent gate authorization in effect. Mirrors {@link #isBedtimeLockDue()}; the predicate
+     * lives in {@link KidsTimeUpLock#isMileMarkerGateDue} so the cold-start restore agrees.
+     */
+    private boolean isMileMarkerLockDue() {
+        return KidsTimeUpLock.isMileMarkerGateDue(getContext());
+    }
+
+    /**
      * KIDS: post the hard stop for the exact moment today's quota runs out.
      * Re-armed on every play/tickle because paused time is not counted.
      */
@@ -401,8 +412,11 @@ public class KidsModeController extends BasePlayerController implements TickleMa
     }
 
     /**
-     * KIDS force stop: cut the clip NOW (no "let the video finish"), go black and stay
-     * black behind the PIN gate — no return to the playlist, no next video.
+     * KIDS force stop: end the session NOW and stay covered behind the PIN gate — no return to
+     * the playlist, no next video. KIDS v1.16: also the entry for an exhausted clip that was
+     * allowed to finish (force stop OFF + car/night due): the player has already ended or is about
+     * to be refused, so silencing it is a no-op and {@code stopCounting()} writes the pause anchor
+     * (the cut, with force stop ON, is that stop).
      */
     private void forceStopSession() {
         cancelForceStop();
@@ -457,11 +471,14 @@ public class KidsModeController extends BasePlayerController implements TickleMa
      * Same shape as {@link #forceStopSession()} minus the timer-specific bits: no time-up
      * message (the quota did not expire) and nothing to silence (the clip already ended).
      * KIDS v1.11: at bedtime the art is the night scene while the gate stays lock-at-end —
-     * art only, no reset auto-open.
+     * art only, no reset auto-open. KIDS v1.16: with an exhausted quota and Mile Marker on
+     * (not bedtime) the art is the car — art only too (`sQuotaGate` false, no BACK-at-arrival
+     * release, no rollover).
      * The gate is armed BEFORE the fade so a queued next clip cannot clear the screen
      * behind our back, and the overlay survives the player activity
      * ({@code KidsTimeUpLock.applyOnResume} in MotherActivity), exactly like the hard stop.
-     * Unlocking needs the Kids Mode PIN after the usual 10 escape presses.
+     * Unlocking needs the Kids Mode PIN after the usual 10 escape presses — or no PIN when
+     * "Ask for the PIN after 10 presses" is off (v1.16).
      */
     private void lockScreenAtVideoEnd() {
         cancelForceStop();
@@ -474,15 +491,19 @@ public class KidsModeController extends BasePlayerController implements TickleMa
         final Activity activity = getActivity();
         // Decided once: the 2 s fade must not let a clock crossing change the art the log reports.
         final boolean nightArt = isBedtimeLockDue();
+        // KIDS v1.16: stopCounting() above already wrote the pause anchor of an exhausted quota,
+        // which is what MileMarkerOverlay derives its progress from (getWindowStartMs()).
+        final boolean carArt = !nightArt && mKidsData.isUseMileMarker() && isTimeExpired();
 
         Runnable lockAndFinish = () -> {
             // KIDS v1.11: inside the bedtime window the end-of-clip lock uses the same art as the
             // quota gate (the cat, then the switched-off screen), but armed as ART ONLY: this lock
-            // is not quota-driven, so it must keep the v1.7.5 semantics — no automatic opening at the
-            // reset boundary, and the PIN is always required (the mash opt-out covers the time limit
-            // only).
+            // is not quota-driven, so it keeps the v1.7.5 semantics — no automatic opening at the
+            // reset boundary and no BACK release. The PIN follows the mash switch (v1.16).
             if (nightArt) {
                 KidsTimeUpLock.armNightArt(activity);
+            } else if (carArt) {
+                KidsTimeUpLock.armMileMarkerArt(activity);
             } else {
                 KidsTimeUpLock.arm(activity);
             }
@@ -496,8 +517,8 @@ public class KidsModeController extends BasePlayerController implements TickleMa
             lockAndFinish.run();
         }
 
-        Log.d(TAG, "KIDS: end-of-video lock armed, screen stays black behind the PIN (art=%s)",
-                nightArt ? "SCENE_NIGHT" : "SCENE_PLAIN");
+        Log.d(TAG, "KIDS: end-of-video lock armed, screen stays covered behind the gate (art=%s)",
+                nightArt ? "SCENE_NIGHT" : carArt ? "SCENE_MILE_MARKER" : "SCENE_PLAIN");
     }
 
     /**

@@ -20,7 +20,8 @@ import java.lang.ref.WeakReference;
 /**
  * KIDS: the time-up gate — the PIN-locked screen shown when the watch limit expires with
  * "stop immediately" (force stop) enabled — also, since v1.11, inside the bedtime window
- * even with that switch off ({@link #isBedtimeGateActive}).
+ * even with that switch off ({@link #isBedtimeGateActive}) and, since v1.16, with the Mile
+ * Marker car on ({@link #isMileMarkerGateActive}: the exhausted clip finishes, then the car).
  *
  * Difference from the calm exit: there the black screen is only a transition — the first
  * key press removes it and the child is back on the playlist. Here the screen is a GATE:
@@ -34,7 +35,8 @@ import java.lang.ref.WeakReference;
  *    the pause was already served. The gate no longer opens itself at the boundary: the car
  *    stays parked at lamp 10 until that press.
  *  - the night art: a clock lock — the 10-press mash + PIN, or the 06:00 boundary.
- *  - the correct Kids Mode PIN at any other time (see the mash gate below).
+ *  - the correct Kids Mode PIN at any other time (see the mash gate below) — or, KIDS v1.16, NO
+ *    PIN for any gate kind when "Ask for the PIN after 10 presses" is off (10 presses release).
  *
  * The PIN dialog is NOT shown before the child earned it: an escape key must be
  * pressed {@link KidsTimeUpKeyGate#REQUIRED_PRESSES} times, each within
@@ -80,6 +82,12 @@ public class KidsTimeUpLock {
     // "Stop immediately" OFF. The hard stop is not the reason there, so isGateActive needs this
     // third term; cleared wherever the gate is dropped, planted by armQuotaGate for SCENE_NIGHT.
     private static boolean sBedtimeLock;
+    // KIDS v1.16: the car lock — a quota gate armed with the Mile Marker art even with "Stop
+    // immediately" OFF (the exhausted clip was allowed to finish, then the car replaces the calm
+    // exit). Same contract as sBedtimeLock: planted by armQuotaGate for SCENE_MILE_MARKER, cleared
+    // by armState and both release paths; isGateActive needs it or the never-trap net would
+    // release the car on the first key press.
+    private static boolean sMileMarkerLock;
     // KIDS v1.11: the live PIN dialog. The night scene must not pull the backlight to 0 under it
     // (the parent would lose a prompt they earned), so its countdown waits the dialog out. A weak
     // reference to the real dialog — not a boolean or a timeout — because SimpleEditDialog swallows
@@ -208,15 +216,38 @@ public class KidsTimeUpLock {
     }
 
     /**
-     * KIDS: does the PIN gate apply at all right now? True when EITHER of the three reasons is
-     * armed — the quota force stop ({@link #isForceStopActive}), the end-of-video lock
-     * ({@link #isLockAtEndActive}) or the night lock ({@link #isBedtimeGateActive}).
+     * KIDS: does the PIN gate apply at all right now? True when ANY reason is armed — the quota
+     * force stop ({@link #isForceStopActive}), the end-of-video lock ({@link #isLockAtEndActive}),
+     * the night lock ({@link #isBedtimeGateActive}) or the car lock ({@link #isMileMarkerGateActive}).
      *
      * Used by the gate itself (releasing on the first key press when no reason is armed
      * any more, so nobody is ever trapped).
      */
     public static boolean isGateActive(Context context) {
-        return isForceStopActive(context) || isLockAtEndActive(context) || isBedtimeGateActive(context);
+        return isForceStopActive(context) || isLockAtEndActive(context) || isBedtimeGateActive(context)
+                || isMileMarkerGateActive(context);
+    }
+
+    /**
+     * KIDS v1.16: the car armed by a quota gate holds even when the hard stop is off — same base
+     * and same release paths as {@link #isBedtimeGateActive}.
+     */
+    private static boolean isMileMarkerGateActive(Context context) {
+        return sMileMarkerLock
+                && !isGateUnlocked()
+                && isKidsGateBase(context);
+    }
+
+    /**
+     * KIDS v1.16: should an exhausted quota end on the car even though the hard stop is off? Mile
+     * Marker on + the Kids gate base (Kids Mode + PIN) + no parent gate authorization running.
+     * The controller ORs this into its gate-due decisions ({@code isForceStopActive ||
+     * isBedtimeLockDue || isMileMarkerLockDue}) and {@link #restoreIfDue} uses the same predicate.
+     */
+    public static boolean isMileMarkerGateDue(Context context) {
+        return isKidsGateBase(context)
+                && !isGateUnlocked()
+                && KidsModeData.instance(context).isUseMileMarker();
     }
 
     /**
@@ -340,6 +371,25 @@ public class KidsTimeUpLock {
     }
 
     /**
+     * KIDS v1.16: the car ART without the quota-gate semantics — "Lock at end" with an exhausted
+     * quota and Mile Marker on. Mirrors {@link #armNightArt}: `sQuotaGate` and both reason flags
+     * stay false (the playback mode is the reason, no BACK-at-arrival release, no rollover). The
+     * overlay derives its progress from the pause anchor the controller wrote at the clip end.
+     */
+    public static void armMileMarkerArt(Activity activity) {
+        armState();
+        sScene = SCENE_MILE_MARKER;
+        sNightStartMs = 0;
+        sQuotaGate = false;
+
+        if (activity != null) {
+            cover(activity);
+        }
+
+        Log.d(TAG, "Lock-at-end armed (car art, no quota gate)");
+    }
+
+    /**
      * The single quota-gate arm path, so the two atmospheres cannot drift: {@code sQuotaGate}
      * and the rollover one-shot give the no-PIN branch and the automatic opening at the reset.
      */
@@ -348,6 +398,7 @@ public class KidsTimeUpLock {
         sScene = scene;
         sNightStartMs = scene == SCENE_NIGHT ? SystemClock.elapsedRealtime() : 0;
         sBedtimeLock = scene == SCENE_NIGHT;
+        sMileMarkerLock = scene == SCENE_MILE_MARKER;
 
         if (activity != null) {
             cover(activity);
@@ -389,6 +440,7 @@ public class KidsTimeUpLock {
     public static void armState() {
         sLocked = true;
         sBedtimeLock = false; // a fresh arm of any scene starts without it
+        sMileMarkerLock = false;
         sWrongPinAttempts = 0; // KIDS v1.13: a fresh gate costs fresh guesses
         sPinLockoutUntilMs = 0;
         KidsTimeUpKeyGate.resetSequence(); // a fresh time-out costs a fresh 10 presses
@@ -399,8 +451,9 @@ public class KidsTimeUpLock {
      * crash — the in-memory {@code sLocked} is otherwise the only memory of it, so a restart
      * used to hand the child the playlist back with the daily quota already spent.
      *
-     * Only a gate that would be due anyway is re-created: the hard stop (force stop ON) or the
-     * bedtime window (which holds even with force stop OFF — KIDS v1.11). The calm exit never
+     * Only a gate that would be due anyway is re-created: the hard stop (force stop ON), the
+     * bedtime window (which holds even with force stop OFF — KIDS v1.11) or the car with Mile
+     * Marker ON and force stop OFF (KIDS v1.16). The calm exit never
      * invents a gate. Everything else bails out and leaves the app unlocked, so the "never
      * trap" invariant holds: Kids Mode or the PIN off (no base), no watch limit, a quota with
      * time left, a pause that already elapsed (the controller owns that rollover), or a parent
@@ -468,9 +521,10 @@ public class KidsTimeUpLock {
             return; // the pause is over — the controller rolls the window over
         }
 
-        // Exactly the controller's gate-due predicate (isForceStopActive || isBedtimeLockDue):
-        // the night window holds even with "stop immediately" OFF (KIDS v1.11), so a restart at
-        // 20:00 must restore the night scene instead of handing over the playlist.
+        // Exactly the controller's gate-due predicate (isForceStopActive || isBedtimeLockDue ||
+        // isMileMarkerLockDue): the night window holds even with "stop immediately" OFF (KIDS v1.11)
+        // and so does the car (KIDS v1.16), so a restart at 20:00 must restore the night scene
+        // instead of handing over the playlist.
         boolean bedtime = KidsBedtime.isNight(data.getBedtimeMinutes(),
                 KidsBedtime.minutesOfDay(System.currentTimeMillis()));
 
@@ -483,7 +537,8 @@ public class KidsTimeUpLock {
             return;
         }
 
-        if (!isForceStopActive(context) && !bedtime) {
+        // KIDS v1.16: the car holds with force stop OFF too (isMileMarkerGateDue), like the night.
+        if (!isForceStopActive(context) && !bedtime && !isMileMarkerGateDue(context)) {
             return; // the calm exit must never invent a gate
         }
 
@@ -614,21 +669,22 @@ public class KidsTimeUpLock {
             return; // below the threshold: NOTHING shows, the screen stays black
         }
 
-        // KIDS v1.9.6: only the QUOTA time-up screen honours the opt-out — a Lock-at-end
-        // lock keeps requiring the PIN (the switch text promises the time limit only).
-        // KIDS v1.13: and only the CLASSIC black screen does. The switch means "the ten
-        // presses leave the plain time-up screen"; the car (mile marker) and the night
-        // scene are the hard lock — they are never released without the PIN, so a parent
-        // who has the opt-out on still cannot hand a child a key-combo exit from them.
-        if (sQuotaGate && sScene == SCENE_PLAIN && !data.isPinRequiredAfterMash()) {
-            // KIDS v1.9.8: the switch now wins over kiosk mode too. Kiosk keeps HOME/RECENTS
-            // blocked anyway and no parent session is granted here, so the child gains nothing.
+        // KIDS v1.16: the PIN switch governs EVERY gate kind — classic, car, night and Lock-at-end
+        // (plain, car art, night art) alike. OFF = the ten presses leave with no dialog (this
+        // reverses the v1.13 "the art gates always ask for the PIN" and the v1.7.5 "Lock-at-end
+        // ignores the switch"); ON = the PIN dialog below, unchanged.
+        if (!data.isPinRequiredAfterMash()) {
+            // KIDS v1.9.8: the switch wins over kiosk mode too. Kiosk keeps HOME/RECENTS blocked
+            // anyway and no parent session is granted here, so the child gains nothing.
             // Deliberately NO KidsPinGate.unlock() here: that opens a 10-minute parent
             // session which skips the PIN for the Kids Mode settings dialog, so ten
             // mashed BACK presses would let a child switch Kids Mode / the timer / the
-            // PIN off. The presses only drop the time-up screen, nothing else.
+            // PIN off. The presses only drop the gate, nothing else.
+            final int scene = sScene; // release() resets both — capture for the log
+            final boolean quotaGate = sQuotaGate;
             release(activity);
-            Log.d(TAG, "Mash complete and PIN not required: time-up gate released");
+            Log.d(TAG, "Mash complete and PIN not required: gate released (scene=%s, quotaGate=%s)",
+                    scene, quotaGate);
             return;
         }
 
@@ -810,6 +866,7 @@ public class KidsTimeUpLock {
         sNightStartMs = 0;
         sQuotaGate = false;
         sBedtimeLock = false;
+        sMileMarkerLock = false;
         sRolloverContext = null;
         Utils.removeCallbacks(sRolloverTask);
         Utils.removeCallbacks(sMorningTask);
@@ -841,6 +898,7 @@ public class KidsTimeUpLock {
         sNightStartMs = 0;
         sQuotaGate = false;
         sBedtimeLock = false;
+        sMileMarkerLock = false;
         sRolloverContext = null;
         Utils.removeCallbacks(sRolloverTask);
         Utils.removeCallbacks(sMorningTask);

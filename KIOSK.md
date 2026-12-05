@@ -291,7 +291,8 @@ because the window is re-anchored at that instant the next clip is not insta-loc
 `sOpenGatePending` allows exactly one celebration per gate (a resume re-runs
 `scheduleRolloverCheck`, which must not restart the 3 s countdown) and is cleared in
 `release()` / `releaseStateOnly()` together with the task.
-Lock-at-end mode is deliberately excluded: it still requires the PIN.
+Lock-at-end mode is deliberately excluded: it still requires the PIN (**superseded by v1.16**: the
+PIN switch now applies to Lock-at-end too).
 
 > **Superseded by v1.15:** the one-shot no longer opens the gate; the car/classic screen waits for
 > an escape key and the night art for 06:00 (see the v1.15 section).
@@ -567,7 +568,8 @@ prompt. Dismissal re-covers into the switched-off state.
 **Lock at end gets the art too.** `lockScreenAtVideoEnd()` calls
 `KidsTimeUpLock.armNightArt(activity)` when `isBedtimeLockDue()`, else the classic `arm(activity)`.
 Art only: `sQuotaGate`/`sBedtimeLock` stay false, so the lock keeps its v1.7.5 semantics — the reset
-boundary never opens it, the mash opt-out does not apply (PIN always), and gate activity still comes
+boundary never opens it, the mash opt-out applied to nothing here (PIN always; **superseded by
+v1.16**: the switch now applies), and gate activity still comes
 from `isLockAtEndActive`. Five minutes of cat, then the switched-off screen, same re-cover anchor.
 
 **One prompt at a time.** `onKeyPress` returns before opening a dialog when `isPinDialogOpen()` — the
@@ -791,10 +793,15 @@ Verify binding and function separately: `adb shell dumpsys accessibility | grep 
 
 The car (Mile Marker) and the cat (night scene) are now a **hard lock**: while either is on
 screen the device has no route out for the child except the parent's PIN, the reset window
-elapsing, or the parent turning Kids Mode / the PIN off. Five changes make that true, each one
+elapsing, or the parent turning Kids Mode / the PIN off. **Amended by v1.16:** with "Ask for the PIN
+after 10 presses" OFF, ten quick escape presses (≤ 2 s gaps) are one more route out of every gate,
+art gates included (`release(activity)`, no `KidsPinGate` session); with it ON nothing changes.
+Five changes make that true, each one
 closing a way the gate could be lost:
 
-1. **The art gates always ask for the PIN** (`KidsTimeUpLock.onKeyPress`). The "Ask for the PIN
+1. **The art gates always ask for the PIN** (`KidsTimeUpLock.onKeyPress`). **Superseded by v1.16:**
+   the switch now governs every gate kind (no PIN anywhere when it is OFF). The v1.13 wording
+   follows. The "Ask for the PIN
    after 10 presses" switch now only applies to the classic black time-up screen
    (`sQuotaGate && sScene == SCENE_PLAIN && !isPinRequiredAfterMash()`). With the switch off a
    mashed BACK on the car or the night scene no longer releases anything — those two are the
@@ -855,7 +862,8 @@ The hard lock can only ever be released by something the parent controls or by t
   again (the parent simply types the PIN once more); what survives a restart is the persisted
   quota, not the unlock.
 - **A gate is never invented**: `restoreIfDue` returns unless the quota is actually exhausted
-  and a gate is due anyway (hard stop on, or the bedtime window). The calm exit stays calm.
+  and a gate is due anyway (hard stop on, the bedtime window, or — v1.16 — the car with Mile Marker
+  on and Stop immediately off). The calm exit stays calm.
 
 ### PIN lockout
 
@@ -987,6 +995,64 @@ interval already elapsed, followed by a process restart while the clock is still
 cat for a window that is objectively fresh (the persisted tuple cannot tell "the night gate was up"
 from "the pause was anchored at night"). Fixing that needs a persisted scene flag; the morning
 boundary still releases it.
+
+## KIDS v1.16: the car also appears when the clip is allowed to finish
+
+**The bug.** With "Stop immediately when time is up" OFF and Mile Marker ON, the exhausted clip ended
+in `KidsModeController.onVideoSessionEnd` on the calm-exit branch (message + fade) and a refused next
+clip in `onNewVideo` did the same: no gate, so no car. v1.11 fixed exactly this for the night art
+(`isBedtimeLockDue`); the car was left out. A second hole: "Lock at end" with an exhausted quota drew
+the classic black even with Mile Marker ON.
+
+**The fix.**
+- `KidsModeController.isMileMarkerLockDue()` (= `KidsTimeUpLock.isMileMarkerGateDue`: Mile Marker ON +
+  Kids Mode + PIN + no gate authorization running) is OR'd into the exhausted-clip branch of
+  `onVideoSessionEnd` and the refusal branch of `onNewVideo`, so both call `forceStopSession()` →
+  `arm(activity, true)` → `armQuotaGate(SCENE_MILE_MARKER)`. The running clip still finishes; with
+  force stop OFF `forceStopSession()` only silences an already-ended player and `stopCounting()`
+  writes the pause anchor the car's progress is drawn from.
+- `KidsTimeUpLock.sMileMarkerLock` (planted by `armQuotaGate` for `SCENE_MILE_MARKER`, cleared in
+  `armState`, `release`, `releaseStateOnly`) is the fourth reason term of `isGateActive` (force stop,
+  Lock-at-end, bedtime, car; `isMileMarkerGateActive`, same base as the night lock). Without it the never-trap net released the
+  car on the first key press when force stop is OFF. `restoreIfDue` uses the same
+  `isMileMarkerGateDue`, so a restart under the car restores it with force stop OFF.
+- Release rules of that car = the v1.15 car rules: before the arrival, 10 escape presses (≤ 2 s gaps)
+  then the PIN per the switch; at lamp 10 one escape press releases through `openResetGate`.
+- "Lock at end" + exhausted quota + Mile Marker ON + not bedtime: `lockScreenAtVideoEnd` arms
+  `KidsTimeUpLock.armMileMarkerArt` — the car ART with Lock-at-end semantics (`sQuotaGate = false`, no
+  reason flag, no BACK-at-arrival release, no rollover), mirroring `armNightArt`. Bedtime still wins
+  (night art).
+
+**PIN-switch reversal (owner request).** "Ask for the PIN after 10 presses" OFF now means NO PIN on
+EVERY gate: classic, car, night, and Lock-at-end (plain, car art, night art). `onKeyPress` no longer
+tests `sQuotaGate` / `sScene`: the condition is `!isPinRequiredAfterMash()`. This reverses the v1.13
+item 1 ("the art gates always ask for the PIN") and the v1.7.5 rule ("Lock-at-end ignores the
+switch"). The release stays `release(activity)` with NO `KidsPinGate.unlock()` (that opens a 10-minute
+parent session). A refused next clip re-arms the gate as before — expected. Switch ON is unchanged.
+
+### Gate-reason matrix row: car with force stop OFF (`sMileMarkerLock`)
+
+| path | result |
+|---|---|
+| first key press | `isGateActive` true via `isMileMarkerGateActive`; no mash armed → nothing shows |
+| 10 presses, switch ON | PIN dialog (`showPasswordSticky`); correct PIN → `unlockGateSession` + `release` |
+| 10 presses, switch OFF | `release(activity)`, no dialog, no `KidsPinGate` session |
+| arrival (pause over) | `sQuotaGate && isResetWindowDone`: one escape press → `openResetGate` (fresh quota) |
+| release | Kids Mode/PIN off or gate authorization → `!isGateActive` → `release` on the next key |
+| force stop ON/OFF | both hold: ON via `isForceStopActive`, OFF via `sMileMarkerLock` |
+
+### Device smoke (needs the parental PIN)
+
+1. Limit 5 min, Stop immediately OFF, Mile Marker ON: let the clip pass the limit and finish → the car
+   appears (no calm exit); one BACK shows nothing; 10 BACK presses → PIN dialog (switch ON).
+2. Same with a playlist: the next clip is refused → car, not the calm fade.
+3. Switch OFF: 10 presses (≤ 2 s gaps) leave the car / night / classic / Lock-at-end screens with no
+   dialog; Settings must still ask for the PIN afterwards (no `KidsPinGate` session).
+4. After the pause, BACK on the car leaves and the next clip plays on the fresh quota.
+5. Lock at end selected, quota exhausted, Mile Marker ON: clip end → car art; the car at lamp 10 does
+   NOT release on one BACK (PIN/mash only).
+6. Mile Marker OFF + Stop immediately OFF: the calm exit stays unchanged.
+
 
 ## Upstream sync (official SmartTube → kids)
 
