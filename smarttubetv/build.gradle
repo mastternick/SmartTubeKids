@@ -63,8 +63,8 @@ android {
         applicationId "app.smarttubekids" // KIDS: unique id, separate from upstream SmartTube
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2483
-        versionName "32.93"
+        versionCode 2487
+        versionName "32.97"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
 
